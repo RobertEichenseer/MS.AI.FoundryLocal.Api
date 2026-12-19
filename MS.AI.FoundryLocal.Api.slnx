@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/foundrylocal.common/foundrylocal.common.csproj" />
+  </Folder>
+  <Folder Name="/test/">
+    <Project Path="test/foundrylocal/foundrylocal.csproj" />
+  </Folder>
+</Solution>

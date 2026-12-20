@@ -1,82 +1,71 @@
 ﻿namespace MS.AI.FoundryLocal.API;
-using System.Threading.Tasks;
+using System.Collections.Generic;
 using Microsoft.AI.Foundry.Local;
+using Microsoft.Extensions.Logging.Abstractions;
 
 public class LocalInference
 {
     private string _appName;
+    private string _modelPath;
+    private string _modelAlias;
 
-    public LocalInference(string appName)
+    FoundryLocalManager _foundryLocalManager;
+
+    public LocalInference(string appName, string modelPath, string modelAlias)
     {
         _appName = appName;
+        _modelPath = modelPath;
+        _modelAlias = modelAlias;
+        
+        // Initialize the singleton instance.
+        FoundryLocalManager.CreateAsync(
+            new Configuration
+            {
+                AppName = _appName,
+                ModelCacheDir = $"{_modelPath}\\models"
+            },
+            NullLogger.Instance
+        ).Wait(); 
+        _foundryLocalManager = FoundryLocalManager.Instance;
+
     }
 
-    public async Task<string> RunAsync(string prompt)
+    public async IAsyncEnumerable<string> RunAsync(string prompt)
     {
         
         CancellationToken cancellationToken = new CancellationToken();
 
-        string userProfilePath = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        // Discover execution providers and register any that are not already registered.
+        EpInfo[] ePInfo = _foundryLocalManager.DiscoverEps();
+        string[] unregisteredEps = [.. ePInfo
+            .Where(ep => !ep.IsRegistered)
+            .Select(ep => ep.Name)];
 
-        Configuration configuration = new Configuration
+        if (unregisteredEps.Length == 0)
         {
-            AppName = _appName,
-            ModelCacheDir = $"{userProfilePath}\\.foundry\\cache\\models",
-            LogLevel = Microsoft.AI.Foundry.Local.LogLevel.Information
-        };
-
-
-        // Initialize the singleton instance.
-        await FoundryLocalManager.CreateAsync(configuration, Utils.GetAppLogger());
-        FoundryLocalManager foundryLocalManager = FoundryLocalManager.Instance;
-
-
-        // Discover available execution providers and their registration status.
-        EpInfo[] ePInfo = foundryLocalManager.DiscoverEps();
-        int maxNameLen = 30;
-        Console.WriteLine("Available execution providers:");
-        Console.WriteLine($"  {"Name".PadRight(maxNameLen)}  Registered");
-        Console.WriteLine($"  {new string('─', maxNameLen)}  {"──────────"}");
-        foreach (EpInfo epInfo in ePInfo)
-        {
-            Console.WriteLine($"  {epInfo.Name.PadRight(maxNameLen)}  {epInfo.IsRegistered}");
-        }
-
-        // Download and register all execution providers with per-EP progress.
-        // EP packages include dependencies and may be large.
-        // Download is only required again if a new version of the EP is released.
-        // For cross platform builds there is no dynamic EP download and this will return immediately.
-        Console.WriteLine("\nDownloading execution providers:");
-        if (ePInfo.Length > 0)
-        {
-            string currentEp = "";
-            await foundryLocalManager.DownloadAndRegisterEpsAsync((epName, percent) =>
-            {
-                if (epName != currentEp)
-                {
-                    if (currentEp != "")
-                    {
-                        Console.WriteLine();
-                    }
-                    currentEp = epName;
-                }
-                Console.Write($"\r  {epName.PadRight(maxNameLen)}  {percent,6:F1}%");
-            });
-            Console.WriteLine();
+            Console.WriteLine("All execution providers are registered.");
         }
         else
         {
-            Console.WriteLine("No execution providers to download.");
+            await _foundryLocalManager.DownloadAndRegisterEpsAsync(
+                unregisteredEps,
+                (epName, percent) =>
+                {
+                    Console.Write($"\r  {epName}  {percent,6:F1}%");
+                });
+
+            Console.WriteLine("All execution providers are registered.");
         }
-        // </init>
+
+        
 
         // <model_setup>
         // Get the model catalog
-        ICatalog catalog = await foundryLocalManager.GetCatalogAsync();
+        ICatalog catalog = await _foundryLocalManager.GetCatalogAsync();
 
 
         // Get a model using an alias.
-        IModel model = await catalog.GetModelAsync("phi-4") ?? throw new Exception("Model not found");
+        IModel model = await catalog.GetModelAsync(_modelAlias) ?? throw new Exception("Model not found");
 
         // Download the model (the method skips download if already cached)
         await model.DownloadAsync(progress =>
@@ -94,46 +83,33 @@ public class LocalInference
         Console.WriteLine("done.");
         // </model_setup>
 
-        // <chat_completion>
-        // Create a stateful native chat session and enable streaming.
-        using ChatSession chatSession = new ChatSession(model);
-        chatSession.SetStreaming(true);
-        using Request request = new Request();
-        request.AddItem(MessageItem.User("Why is the sky blue?"));
-
-        // Get a streaming chat completion response
-        Console.WriteLine("Chat completion response:");
-        await using StreamingResponse streamingResponse = chatSession.ProcessStreamingRequestAsync(request, cancellationToken);
-        await foreach (var response in streamingResponse)
+        try
         {
-            using (response)
+            // <chat_completion>
+            // Create a stateful native chat session and enable streaming.
+            using ChatSession chatSession = new ChatSession(model);
+            chatSession.SetStreaming(true);
+            using Request request = new Request();
+            request.AddItem(MessageItem.User(prompt));
+
+            // Get a streaming chat completion response
+            await using StreamingResponse streamingResponse = chatSession.ProcessStreamingRequestAsync(request, cancellationToken);
+            await foreach (var response in streamingResponse)
             {
-                if (response is TextItem { Type: TextItemType.Default } text)
+                using (response)
                 {
-                    Console.Write(text.Text);
-                    Console.Out.Flush();
+                    if (response is TextItem { Type: TextItemType.Default } text)
+                    {
+                        yield return text.Text;
+                    }
                 }
             }
+            using Response finalResponse = await streamingResponse.FinalResponse;
+            // </chat_completion>
         }
-        using Response finalResponse = await streamingResponse.FinalResponse;
-        Console.WriteLine();
-        // </chat_completion>
-
-        // <cleanup>
-        // Tidy up - unload the model
-        finalResponse.Dispose();
-        await streamingResponse.DisposeAsync();
-        request.Dispose();
-        chatSession.Dispose();
-        await model.UnloadAsync();
-        // </cleanup>
-        // </complete_code>
-
-        
-        
-        
-        // Implement the asynchronous run logic here
-        await Task.Delay(0); // Simulate asynchronous work
-        return $"Running {_appName} with prompt: {prompt}";
+        finally
+        {
+            await model.UnloadAsync();
+        }
     }
 }

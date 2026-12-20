@@ -20,13 +20,18 @@ public class LocalInferenceTest
     {
         string prompt = "Explain the Super Bowl in 3 sentences.";
 
+        bool registrationResult = await _localInference.RegisterExecutionProviders();
+        bool modelLoadResult = await _localInference.DownloadAndLoadModel();
+
         StringBuilder stringBuilder = new StringBuilder();
-        await foreach (string result in _localInference.RunAsync(prompt))
+        await foreach (string result in _localInference.ProcessStreamingRequest(prompt))
         {
             stringBuilder.Append(result);
         }
 
         Console.WriteLine(stringBuilder.ToString());
         Assert.False(string.IsNullOrWhiteSpace(stringBuilder.ToString()));
+
+        await _localInference.UnloadModel();
     }
 }

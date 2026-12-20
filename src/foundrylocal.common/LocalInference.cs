@@ -23,7 +23,8 @@ public class LocalInference
             new Configuration
             {
                 AppName = _appName,
-                ModelCacheDir = $"{_modelPath}\\models"
+                ModelCacheDir = $"{_modelPath}\\models", 
+                AppDataDir = $"{_modelPath}\\appdata"
             },
             NullLogger.Instance
         ).Wait(); 
@@ -98,6 +99,10 @@ public class LocalInference
         if (_model == null)
         {
             await DownloadAndLoadModel();
+            if (_model == null)
+            {
+                throw new Exception("Model could not be loaded.");
+            }
         }
 
         using ChatSession chatSession = new ChatSession(_model);

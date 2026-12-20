@@ -1,33 +1,26 @@
 ﻿namespace MS.AI.FoundryLocal.API;
 using System.Collections.Generic;
+using global::FoundryLocal.Common;
 using Microsoft.AI.Foundry.Local;
 using Microsoft.Extensions.Logging.Abstractions;
 
-public class CatalogManagement
+public class FoundryManagement
 {
-    private string _appName;
-    private string _modelPath;
+    private readonly FoundryLocalManager _foundryLocalManager;
+    private readonly ICatalog _catalog;
 
-    FoundryLocalManager _foundryLocalManager;
-    ICatalog _catalog;
-
-    public CatalogManagement(string appName, string modelPath)
+    private FoundryManagement(FoundryLocalManager foundryLocalManager, ICatalog catalog)
     {
-        _appName = appName;
-        _modelPath = modelPath;
-        
-        // Initialize the singleton instance.
-        FoundryLocalManager.CreateAsync(
-            new Configuration
-            {
-                AppName = _appName,
-                ModelCacheDir = $"{_modelPath}\\models", 
-                AppDataDir = $"{_modelPath}\\appdata"
-            },
-            NullLogger.Instance
-        ).Wait(); 
-        _foundryLocalManager = FoundryLocalManager.Instance;
-        _catalog = _foundryLocalManager.GetCatalogAsync().Result;
+        _foundryLocalManager = foundryLocalManager;
+        _catalog = catalog;
+    }
+
+    public static async Task<FoundryManagement> CreateAsync(string appName, string modelPath)
+    {
+        FoundryLocalManager manager = await FoundryLocalManagerFactory.GetOrCreateAsync(appName, modelPath);
+        ICatalog catalog = await manager.GetCatalogAsync();
+
+        return new FoundryManagement(manager, catalog);
     }
 
     public async Task<string> GetCachedModels(bool detailed = false)
@@ -111,3 +104,4 @@ public class CatalogManagement
         }
     }
 }
+

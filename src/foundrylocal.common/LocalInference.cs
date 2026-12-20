@@ -57,8 +57,6 @@ public class LocalInference
             Console.WriteLine("All execution providers are registered.");
         }
 
-        
-
         // <model_setup>
         // Get the model catalog
         ICatalog catalog = await _foundryLocalManager.GetCatalogAsync();

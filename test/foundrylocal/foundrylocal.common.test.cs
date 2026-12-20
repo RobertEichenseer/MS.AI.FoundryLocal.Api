@@ -1,5 +1,6 @@
 ﻿namespace foundrylocal;
 
+using System.Text;
 using MS.AI.FoundryLocal.API;
 
 public class LocalInferenceTest
@@ -17,15 +18,15 @@ public class LocalInferenceTest
     [Fact]
     public async Task RunAsync_Dev()
     {
-        bool receivedResponse = false;
         string prompt = "Explain the Super Bowl in 3 sentences.";
 
+        StringBuilder stringBuilder = new StringBuilder();
         await foreach (string result in _localInference.RunAsync(prompt))
         {
-            Console.WriteLine(result);
-            receivedResponse = true;
+            stringBuilder.Append(result);
         }
 
-        Assert.True(receivedResponse);
+        Console.WriteLine(stringBuilder.ToString());
+        Assert.False(string.IsNullOrWhiteSpace(stringBuilder.ToString()));
     }
 }

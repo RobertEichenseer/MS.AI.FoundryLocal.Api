@@ -103,5 +103,14 @@ public class FoundryManagement
             return true;
         }
     }
+    public async Task<string> DiscoverExecutionProviders()
+    {
+        EpInfo[] ePInfo = _foundryLocalManager.DiscoverEps();
+        string[] unregisteredEps = [.. ePInfo
+            //.Where(ep => !ep.IsRegistered)
+            .Select(ep => $"Name: {ep.Name}, IsRegistered: {ep.IsRegistered}")];
+
+        return string.Join(Environment.NewLine, unregisteredEps);
+    }
 }
 

@@ -47,5 +47,15 @@ public class FoundryManagementTest
 
     }
 
+    [Fact]
+    public async Task DiscoverExecutionProviders_Dev()
+    {
+        FoundryManagement catalogManagement = await FoundryManagement.CreateAsync(_appName, _modelPath);
+        string executionProviders = await catalogManagement.DiscoverExecutionProviders();
+        Console.WriteLine(executionProviders);
+        
+        Assert.NotEmpty(executionProviders);
+    }
+
 
 }

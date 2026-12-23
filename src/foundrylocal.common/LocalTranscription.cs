@@ -1,5 +1,5 @@
 ﻿namespace MS.AI.FoundryLocal.API;
-using System.Collections.Generic;
+
 using System.Threading.Channels;
 using global::FoundryLocal.Common;
 using Microsoft.AI.Foundry.Local;
@@ -7,7 +7,6 @@ using NAudio.Wave;
 
 public class LocalTranscription
 {
-
     private readonly FoundryLocalManager _foundryLocalManager;
 
     private LocalTranscription(FoundryLocalManager foundryLocalManager)
@@ -21,47 +20,46 @@ public class LocalTranscription
         return new LocalTranscription(foundryLocalManager);
     }
 
-    public async Task TranscribeStreamingAudioAsync()
+    public async Task<string> TranscribeStreamingAudioAsync(
+        string modelAlias,
+        CancellationToken cancellationToken,
+        Action<string>? onPartialTranscript = null,
+        Action? onListeningStarted = null)
     {
-        for (var i = 0; i < WaveIn.DeviceCount; i++)
-        {
-            Console.WriteLine($"{i}: {WaveIn.GetCapabilities(i).ProductName}");
-        }
+        cancellationToken.ThrowIfCancellationRequested();
 
-        FoundryLocalManager manager = await FoundryLocalManagerFactory.GetOrCreateAsync("LocalInferenceTestApp", "C:\\ModelCache\\FoundryLocal");
+        if (!OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException("Live microphone transcription currently requires Windows.");
+        }
 
         await _foundryLocalManager.DownloadAndRegisterEpsAsync().ConfigureAwait(false);
 
-        var catalog = await manager.GetCatalogAsync().ConfigureAwait(false);
-        var model = await catalog.GetModelAsync("nemotron-speech-streaming-en-0.6b").ConfigureAwait(false)
-            ?? throw new InvalidOperationException("The streaming transcription model was not found.");
+        ICatalog catalog = await _foundryLocalManager.GetCatalogAsync();
+        IModel model = await catalog.GetModelAsync(modelAlias) ?? throw new InvalidOperationException($"The transcription model '{modelAlias}' was not found.");
 
-        if (!await model.IsCachedAsync().ConfigureAwait(false))
+        if (!await model.IsCachedAsync())
         {
-            Console.WriteLine($"Downloading {model.Id}...");
-            await model.DownloadAsync(
-                progress => Console.Write($"\r  {progress:F1}%   "))
-                .ConfigureAwait(false);
-            Console.WriteLine();
+            await model.DownloadAsync();
         }
 
-        await model.LoadAsync().ConfigureAwait(false);
+        await model.LoadAsync();
 
         try
         {
-            using var session = new AudioSession(model);
-            session.SetStreaming(true);
-            session.SetOptions(new RequestOptions
+            using AudioSession audioSession = new AudioSession(model);
+            audioSession.SetStreaming(true);
+            audioSession.SetOptions(new RequestOptions
             {
-                AdditionalOptions = new Dictionary<string, string> { ["language"] = "en" },
+                AdditionalOptions = new Dictionary<string, string>(),
             });
 
-            using var audioQueue = new ItemQueue();
-            using var request = new Request();
+            using ItemQueue audioQueue = new ItemQueue();
+            using Request request = new Request();
             request.AddItem(AudioItem.CreateFormatDescriptor("pcm", sampleRate: 16000, channels: 1));
             request.AddItem(audioQueue, takeOwnership: false);
 
-            var capturedAudio = Channel.CreateBounded<byte[]>(
+            Channel<byte[]> capturedAudio = Channel.CreateBounded<byte[]>(
                 new BoundedChannelOptions(50)
                 {
                     SingleReader = true,
@@ -69,13 +67,13 @@ public class LocalTranscription
                     FullMode = BoundedChannelFullMode.DropOldest,
                 });
 
-            var forwardAudioTask = Task.Run(async () =>
+            Task forwardAudioTask = Task.Run(async () =>
             {
                 try
                 {
-                    await foreach (var chunk in capturedAudio.Reader.ReadAllAsync().ConfigureAwait(false))
+                    await foreach (byte[] byteChunk in capturedAudio.Reader.ReadAllAsync().ConfigureAwait(false))
                     {
-                        audioQueue.Push(BytesItem.CreateOwned(chunk));
+                        audioQueue.Push(BytesItem.CreateOwned(byteChunk));
                     }
                 }
                 finally
@@ -84,19 +82,18 @@ public class LocalTranscription
                 }
             });
 
-            var stream = session.ProcessStreamingRequestAsync(request);
-            await using (stream)
+            StreamingResponse streamingResponse = audioSession.ProcessStreamingRequestAsync(request);
+            await using (streamingResponse)
             {
-                var transcriptionTask = Task.Run(async () =>
+                Task transcriptionTask = Task.Run(async () =>
                 {
-                    await foreach (var item in stream.ConfigureAwait(false))
+                    await foreach (Item item in streamingResponse.ConfigureAwait(false))
                     {
                         using (item)
                         {
-                            if (item is SpeechSegmentItem segment)
+                            if (item is SpeechSegmentItem speechSegmentItem)
                             {
-                                Console.Write(segment.Text);
-                                Console.Out.Flush();
+                                onPartialTranscript?.Invoke(speechSegmentItem.Text);
                             }
                         }
                     }
@@ -104,48 +101,65 @@ public class LocalTranscription
 
                 try
                 {
-                    using var microphone = new WaveInEvent
+                    using WaveIn waveIn = new WaveIn
                     {
                         WaveFormat = new WaveFormat(rate: 16000, bits: 16, channels: 1),
                         BufferMilliseconds = 100,
                     };
 
-                    microphone.DataAvailable += (_, eventArgs) =>
+                    waveIn.DataAvailable += (_, eventArgs) =>
                     {
                         if (eventArgs.BytesRecorded == 0)
                         {
                             return;
                         }
 
-                        var chunk = new byte[eventArgs.BytesRecorded];
+                        byte[] chunk = new byte[eventArgs.BytesRecorded];
                         Buffer.BlockCopy(eventArgs.Buffer, 0, chunk, 0, chunk.Length);
                         capturedAudio.Writer.TryWrite(chunk);
                     };
 
-                    Console.WriteLine("Listening. Speak into your microphone, then press Enter to stop.");
-                    microphone.StartRecording();
-                    Console.ReadLine();
-                    microphone.StopRecording();
+                    bool recordingStarted = false;
+                    try
+                    {
+                        waveIn.StartRecording();
+                        recordingStarted = true;
+                        onListeningStarted?.Invoke();
+                        await Task.WhenAny(
+                            Task.Delay(Timeout.Infinite, cancellationToken),
+                            transcriptionTask).ConfigureAwait(false);
+                        if (transcriptionTask.IsCompleted)
+                        {
+                            await transcriptionTask.ConfigureAwait(false);
+                        }
+                    }
+                    finally
+                    {
+                        if (recordingStarted)
+                        {
+                            waveIn.StopRecording();
+                        }
+                    }
                 }
                 finally
                 {
                     capturedAudio.Writer.TryComplete();
-                    await forwardAudioTask.ConfigureAwait(false);
-                    await transcriptionTask.ConfigureAwait(false);
+                    await Task.WhenAll(forwardAudioTask, transcriptionTask).ConfigureAwait(false);
                 }
 
-                using var finalResponse = await stream.FinalResponse.ConfigureAwait(false);
+                using var finalResponse = await streamingResponse.FinalResponse.ConfigureAwait(false);
                 foreach (var item in finalResponse)
                 {
                     using (item)
                     {
                         if (item is SpeechResultItem result)
                         {
-                            Console.WriteLine();
-                            Console.WriteLine($"Final transcript: {result.Text}");
+                            return result.Text;
                         }
                     }
                 }
+
+                return string.Empty;
             }
         }
         finally
